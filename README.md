@@ -1,8 +1,23 @@
 # Brain2Git AutoFix Action
 
-> Automatically fix GitHub issues using Claude Code CLI — triggered by the `autofix` label.
+> Automatically fix GitHub issues using Claude Code CLI — with built-in self-review and quality gates.
 
-**One step-uses line.** Security checks, branching, Claude Code invocation, PR creation, and cleanup — all handled inside the action.
+**Not a single-pass hack.** This action runs a 3-pass pipeline: implement → self-review → address feedback — then verifies everything passes your project's own checks before opening the PR.
+
+---
+
+## What Makes This Different
+
+Most "AI fix" automations do a single pass and throw the result at you. This one reviews its own work:
+
+```
+Pass 1: Implement     → Claude reads the issue, understands the codebase, writes the fix
+Pass 2: Self-Review   → Claude reviews its own diff against an 8-point checklist
+Pass 3: Fix Feedback  → If the review found issues, Claude fixes them
+Quality Gate           → Runs your verify command; if it fails, Claude gets one more try
+```
+
+Every PR includes a **self-review report** so you can see exactly what Claude checked and whether it found anything.
 
 ---
 
@@ -89,21 +104,9 @@ jobs:
 1. Create an issue on your repo (or use [Brain2Git](https://brain2git.vercel.app) to create one from a voice note)
 2. Add the `autofix` label to the issue
 3. Watch the **Actions** tab — a workflow run will start on your self-hosted runner
-4. Within a few minutes, a PR should appear with the fix
+4. Within a few minutes, a PR should appear with the fix and a self-review report
 
 ---
-
-## How It Works
-
-```
-Issue labeled "autofix"
-  → Security check (sender must have write access)
-  → Checkout repo + create fix branch
-  → Install dependencies
-  → Claude Code reads issue, loads CLAUDE.md, implements fix, runs tests
-  → Commit + push + open PR
-  → You review & merge
-```
 
 ## Inputs
 
@@ -112,27 +115,53 @@ Issue labeled "autofix"
 | `model` | `claude-sonnet-4-6` | Claude model to use |
 | `base-branch` | `main` | Branch to create the fix PR against |
 | `allowed-tools` | `Bash,Read,Write,Edit,Grep,Glob` | Claude Code tool scope |
-| `timeout` | `25` | Minutes before Claude is killed |
+| `timeout` | `25` | Total minutes for all passes (split across implement, review, and fix) |
 | `install-command` | `npm ci` | Dependency install command |
+| `verify-command` | *(empty)* | Command to verify the fix (e.g. `npm run typecheck && npm test`). If it fails, Claude gets one more pass to fix the errors. |
 | `custom-prompt` | *(empty)* | Additional instructions appended to the default prompt |
 
-### Example with all inputs
+### Recommended setup with verify command
 
 ```yaml
 - uses: akhiljimmy7/brain2git-autofix@v1
   with:
-    model: claude-sonnet-4-6
-    base-branch: develop
-    install-command: pnpm install
-    timeout: '20'
+    verify-command: 'npm run typecheck && npm test && npm run lint'
     custom-prompt: |
       This is a Next.js 14 app with App Router.
-      Always run `pnpm lint` and `pnpm typecheck` before finishing.
+      Follow existing patterns in the codebase.
 ```
+
+### Example: Python project
+
+```yaml
+- uses: akhiljimmy7/brain2git-autofix@v1
+  with:
+    install-command: 'pip install -r requirements.txt'
+    verify-command: 'python -m pytest && python -m mypy .'
+    custom-prompt: |
+      This is a FastAPI project. Follow PEP 8 and type-hint everything.
+```
+
+## The Self-Review Checklist
+
+Every PR includes a review report where Claude scored its own diff against these 8 categories:
+
+| # | Category | What it checks |
+|---|----------|---------------|
+| 1 | **Correctness** | Does the fix actually resolve the issue? Edge cases? |
+| 2 | **Security** | Hardcoded secrets, injection, XSS, unsafe input? |
+| 3 | **Performance** | N+1 queries, unnecessary re-renders, O(n²) loops? |
+| 4 | **Error handling** | Errors caught and surfaced? Silent failures? |
+| 5 | **Types** | Types accurate and narrow? Unnecessary `any` casts? |
+| 6 | **Tests** | Existing tests updated? New tests needed? |
+| 7 | **Style** | Matches existing codebase patterns and conventions? |
+| 8 | **Completeness** | TODOs, commented-out code, half-finished work? |
+
+If any category fails, Claude automatically runs a third pass to address the feedback before the PR is opened.
 
 ## Works With Brain2Git
 
-This action pairs perfectly with [Brain2Git](https://brain2git.vercel.app) — record a voice note, toggle AutoFix on, and a PR appears without opening your laptop.
+This action pairs perfectly with [Brain2Git](https://brain2git.vercel.app) — record a voice note, toggle AutoFix on, and a reviewed PR appears without opening your laptop.
 
 But **you don't need Brain2Git** to use this action. Any tool or person that adds the `autofix` label to an issue will trigger it.
 
@@ -145,18 +174,7 @@ Built-in protections:
 - **Scoped tools** — Claude Code is restricted to `Bash,Read,Write,Edit,Grep,Glob` by default.
 - **PR only, never merge** — a human always reviews the diff before it lands.
 - **Timeout** — prevents runaway jobs from hogging your machine.
-- **Workspace cleanup** — temporary branches and build artifacts are removed after every run.
-
-## Helper Script
-
-If you prefer a guided setup, run the included helper script which walks through Steps 1–3 interactively:
-
-```bash
-git clone https://github.com/akhiljimmy7/brain2git-autofix.git
-cd brain2git-autofix
-chmod +x setup-runner.sh
-./setup-runner.sh
-```
+- **Workspace cleanup** — temporary branches, build artifacts, and review files are removed after every run.
 
 ## Troubleshooting
 
@@ -167,6 +185,7 @@ chmod +x setup-runner.sh
 | Claude auth expired | Run `claude` interactively on the runner machine to re-authenticate |
 | Workflow doesn't trigger | Make sure the issue has the exact label `autofix` (lowercase), and your workflow listens to both `opened` and `labeled` events |
 | PR doesn't trigger CI | This is expected when using `GITHUB_TOKEN`. The action unsets it before `gh pr create` so your runner's own `gh` auth is used — make sure `gh auth login` is done on the runner |
+| Timeout on large issues | Increase `timeout` input (default 25 min is split across 3 passes). Set `timeout: '45'` and `timeout-minutes: 60` on the job |
 
 ## License
 
